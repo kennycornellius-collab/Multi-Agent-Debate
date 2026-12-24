@@ -33,11 +33,16 @@ class AgentError(Exception):
     reach the same abort (audit M5): a --max-budget-usd exhaustion, a nonexistent
     model, a missing prompt file, a missing CLI binary. Timeouts and generic nonzero
     exits stay retryable=True -- those can genuinely be transient.
+
+    cost_usd is what the failed call still spent (a budget abort spends the whole cap), so
+    callers can add it to the run's total. 0.0 when the CLI never got to report a cost,
+    e.g. on a timeout.
     """
 
-    def __init__(self, message: str, *, retryable: bool = True):
+    def __init__(self, message: str, *, retryable: bool = True, cost_usd: float = 0.0):
         super().__init__(message)
         self.retryable = retryable
+        self.cost_usd = cost_usd
 
 
 class RateLimitError(AgentError):
@@ -522,7 +527,16 @@ async def _run_once(
 
                 if obj_type == "stream_event":
                     event = obj.get("event") or {}
-                    if event.get("type") == "content_block_delta":
+                    if event.get("type") == "content_block_start":
+                        # A reply with tool calls is several text blocks, and nothing in the
+                        # stream separates them ("created: a.py" + "created: b.py" run
+                        # together). Only between blocks: a leading newline would make an
+                        # empty reply look like usable output to the max-turns check below.
+                        block = event.get("content_block") or {}
+                        if block.get("type") == "text" and full_text_parts and not full_text_parts[-1].endswith("\n"):
+                            full_text_parts.append("\n")
+                            yield AgentEvent(type="delta", phase=phase, round=round, agent=agent, content="\n")
+                    elif event.get("type") == "content_block_delta":
                         delta = event.get("delta") or {}
                         if delta.get("type") == "text_delta":
                             text = delta.get("text", "")
@@ -669,6 +683,7 @@ async def _run_once(
         raise AgentError(
             tail or f"claude exited with code {proc.returncode}",
             retryable=not deterministic,
+            cost_usd=cost_usd or 0.0,
         )
 
     yield AgentEvent(

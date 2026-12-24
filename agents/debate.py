@@ -67,6 +67,20 @@ def render_transcript(idea: str, history: list[dict], *, current_round: int) -> 
     return "\n".join(lines).rstrip("\n") + "\n"
 
 
+# Codebase mode only, added to every debate turn. The debate personas are built to harden a
+# new project; on an existing one that turns a one-line fix into behavior changes nobody
+# asked for, which can break callers.
+_PATCH_SCOPE_NOTE = (
+    "\n\nSCOPE (this is a change to an existing project, and it overrides your other rules): the "
+    "user's request is the whole job. Something belongs in the plan only if the request cannot be "
+    "met without it, or if it prevents a regression this change itself would cause. Extra "
+    "validation, stricter types, refactors, new options and unrelated bugs are OUT OF SCOPE even "
+    "when they are good ideas: name each in a few words for Open Risks and move on; never adopt "
+    "one. Inputs that work today must keep working. Useful criticism here asks whether the change "
+    "fixes the request, whether it is complete, and what it could break."
+)
+
+
 async def _run_turn(
     bus: EventBus,
     *,
@@ -148,6 +162,7 @@ async def _run_turn(
             )
             return full_text, cost_usd, truncated
         except AgentError as e:
+            cost_state[0] += e.cost_usd  # a failed call still spent money
             # Deterministic failures (budget abort, invalid model, missing prompt file --
             # see AgentError.retryable in agents/runner.py) fail identically on a retry;
             # re-running one just doubles the cost to reach the same abort (audit M5).
@@ -216,6 +231,8 @@ async def run_debate(
                 f"You are speaking in round {r} of {num_rounds}. Read the transcript on stdin "
                 "and reply now, in character, following your role and output-format rules."
             )
+            if sandbox_dir:
+                instruction += _PATCH_SCOPE_NOTE
             agent_mode: Literal["text_only", "read_only"] = "text_only"
             agent_cwd: Optional[str] = None
             agent_timeout = config.DEBATE_TIMEOUT
@@ -273,7 +290,10 @@ async def run_debate(
             "\n\nNote: this is Codebase Analysis Mode -- the debate concerns changes to an "
             "existing codebase (see the codebase context folded into the project idea above). "
             "The File Plan section should describe edits to existing paths (and any genuinely "
-            "new files), not a fresh project tree."
+            "new files), not a fresh project tree. Requirements may contain only what the user's "
+            "request needs plus what keeps existing behavior intact. List every out-of-scope idea "
+            "from the debate under Open Risks as 'Out of scope: ...', never as a requirement, even "
+            "if a ruling adopted it."
         )
     final_stdin = render_transcript(idea, history, current_round=1)  # force full
 

@@ -217,6 +217,7 @@ async def _run_step(
             )
             return full_text, cost_usd, truncated
         except AgentError as e:
+            cost_state[0] += e.cost_usd  # a failed call still spent money
             # Deterministic failures skip the retry -- same rationale as debate.py's
             # _run_turn (audit M5); for a build step the stakes are higher, since a
             # doomed Coder retry can re-spend the full --max-budget-usd cap.
@@ -448,7 +449,7 @@ async def run_build(
             "directly in the current working directory following the File Tree and Build Order. "
             "Follow your stdout-format rules exactly."
         )
-    _, _coder_cost, coder_truncated = await _run_step(
+    coder_text, _coder_cost, coder_truncated = await _run_step(
         bus,
         agent="Coder",
         system_prompt_file=coder_prompt_file,
@@ -513,6 +514,12 @@ async def run_build(
             )
         )
         return result
+
+    if coder_text is None:
+        result["warnings"].append(
+            "Coder failed partway but had already written files; continuing with those. "
+            "The project may be incomplete."
+        )
 
     if files:  # empty only when git_diff_failed: nothing meaningful to show yet
         bus.emit(AgentEvent(type="files_updated", phase="build", content=json.dumps(files)))

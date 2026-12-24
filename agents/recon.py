@@ -87,6 +87,7 @@ async def _run_recon_turn(
             )
             return full_text, cost_usd, truncated
         except AgentError as e:
+            cost_state[0] += e.cost_usd  # a failed call still spent money
             # Deterministic failures skip the retry -- same rationale as debate.py's _run_turn.
             if attempt == 1 and e.retryable:
                 continue
