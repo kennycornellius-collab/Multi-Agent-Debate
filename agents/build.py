@@ -522,8 +522,9 @@ async def run_build(
         cost_state=cost_state,
         cwd=str(build_dir),
         timeout=reviewer_timeout,
-        model=model,
+        model=model or config.BUILD_MODEL,
         effort=effort,
+        max_turns=config.BUILD_MAX_TURNS,  # read_only's own default is sized for Recon
     )
     result["total_cost_usd"] = cost_state[0]
     if review_truncated:

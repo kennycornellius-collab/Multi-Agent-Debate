@@ -57,6 +57,7 @@ async def _run_recon_turn(
                 phase="recon",
                 cwd=sandbox_dir,
                 timeout=timeout,
+                model=config.RECON_MODEL,
             ):
                 if event.type == "delta":
                     bus.emit(event)

@@ -49,7 +49,10 @@ STREAM_READ_LIMIT_BYTES = 20 * 1024 * 1024  # 20 MiB
 
 OUTPUT_DIR = "./output"
 HISTORY_FULL_ROUNDS = 2       # rounds that get the full transcript
-HISTORY_TAIL_MESSAGES = 6     # verbatim tail after that
+HISTORY_TAIL_MESSAGES = 6     # verbatim tail after that; older rounds keep only the Refiner's rulings
+# End the debate before the requested number of rounds once the Refiner declares nothing
+# material is left open (refiner.txt gives it the exact sentence). False = always run them all.
+DEBATE_EARLY_STOP = True
 
 # Agent registry: name -> (prompt file, mode, timeout)
 PROMPTS_DIR = "./prompts"
@@ -64,7 +67,7 @@ REFINER_FINAL_INSTRUCTION = "debate/refiner_final.txt"
 BUILD_AGENTS = {
     "Architect": ("build/architect.txt", "text_only", ARCHITECT_TIMEOUT),
     "Coder": ("build/coder.txt", "builder", CODER_TIMEOUT),
-    "Reviewer": ("build/reviewer.txt", "builder", REVIEWER_TIMEOUT),
+    "Reviewer": ("build/reviewer.txt", "read_only", REVIEWER_TIMEOUT),
     "Tester": ("build/tester.txt", "builder", TESTER_TIMEOUT),
     # Stage 15: only ever run when allow_exec is True (agents/build.py's run_build()) --
     # not part of the default four-step pipeline, so it's looked up directly rather than

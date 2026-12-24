@@ -232,6 +232,18 @@
     return /cancelled/i.test(content) ? "Cancelled" : "Finished with errors";
   }
 
+  // The debate may end before the requested number of rounds (config.DEBATE_EARLY_STOP);
+  // say so, or the missing rounds look like a failure.
+  function debateDoneLabel(content) {
+    try {
+      const { rounds_run: run, num_rounds: max } = JSON.parse(content);
+      if (run < max) return `Settled in ${run} of ${max} rounds`;
+    } catch {
+      // malformed payload: the plain label is still right
+    }
+    return "Done";
+  }
+
   function persistRun(runId, numRounds, mode, allowExec, model, effort) {
     localStorage.setItem(STORAGE_KEY, JSON.stringify({ runId, numRounds, mode, allowExec, model, effort }));
   }
@@ -467,7 +479,7 @@
         markStepDoneUnlessErrored("Recon");
       } else if (ev.phase === "debate") {
         for (const key of DEBATE_ORDER) markStepDoneUnlessErrored(key);
-        debateFeedMetaEl.textContent = "Done";
+        debateFeedMetaEl.textContent = debateDoneLabel(ev.content);
       } else if (ev.phase === "build") {
         for (const key of activeBuildOrder()) markStepDoneUnlessErrored(key);
         buildFeedMetaEl.textContent = "Done";

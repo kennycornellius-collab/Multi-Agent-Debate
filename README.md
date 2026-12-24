@@ -18,14 +18,15 @@ to manage auth or billing.
 ## How it works
 
 1. You type a project idea into the web UI (e.g. *"a trading bot that uses an RSI strategy"*) and
-   pick a number of debate rounds.
+   pick a maximum number of debate rounds.
 2. You hit **Run**. Two phases kick off, and you watch them happen in real time as color-coded
    agent cards streaming text token-by-token:
 
-   **Phase 1 — Debate.** Three personas go back and forth for N rounds:
+   **Phase 1 — Debate.** Three personas go back and forth for up to N rounds,
+   stopping early once the Refiner declares that nothing material is left open:
    - **Strategist** proposes the approach.
-   - **Critic** is required to find at least one real flaw in every proposal — no polite
-     agreement allowed.
+   - **Critic** must find at least one real flaw in the first proposal. After that it may say it
+     has no material objection, but only by naming what it checked — no polite agreement.
    - **Refiner** calls things SETTLED and pushes the conversation forward instead of re-litigating.
 
    The debate ends with a **Refiner** synthesis pass that writes a structured `agreed_spec.md`
@@ -114,5 +115,5 @@ output/<run-id>/     Everything a run produces (gitignored)
 The knobs that matter live in `config.py`: default/max debate rounds, per-agent timeouts,
 optional cheaper models for debate vs. build, a per-call budget cap passed straight to the CLI,
 and how much debate history gets re-sent each round (full transcript for the first couple of
-rounds, then a running summary + a short verbatim tail — token cost control, since every debate
+rounds, then the last two rounds plus the Refiner's earlier rulings — token cost control, since every debate
 call re-sends history). Nothing here is a secret; there's nothing to leak.

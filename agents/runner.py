@@ -109,7 +109,9 @@ def _build_args(
         # --permission-mode flag (there's nothing to grant permission for) and doesn't
         # hang waiting on a prompt it can never receive non-interactively.
         args += ["--tools", "Read,Glob,Grep", "--max-turns", str(max_turns or config.RECON_MAX_TURNS)]
-        default_model = config.RECON_MODEL
+        # No default here: Recon, codebase mode's Critic and the Reviewer share this mode but
+        # each has its own config.py default, so the caller passes the model.
+        default_model = None
     elif mode == "builder_exec":
         # Test Execution + BugFixer Agent addon (SPEC.md v6): "builder" plus a real Bash
         # grant. Confirmed empirically this needs all three pieces, not just acceptEdits:
@@ -383,8 +385,8 @@ async def run_agent_streaming(
     full text and reported cost. Raises AgentError on nonzero exit or timeout.
 
     `model`/`effort` are optional per-call overrides (e.g. from the browser UI); when
-    omitted, `_build_args` falls back to config.py's per-mode DEBATE_MODEL/BUILD_MODEL/
-    RECON_MODEL default, unchanged from before these params existed.
+    omitted, `_build_args` falls back to config.py's DEBATE_MODEL (text_only) or BUILD_MODEL
+    (builder modes). read_only has no default of its own -- its callers pass one.
 
     `max_turns` is an optional per-call override of the mode's default turn budget --
     added for "builder_exec" (Test Execution addon), which is shared by agents with

@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import re
 import sys
 import uuid
 from pathlib import Path
@@ -20,58 +21,50 @@ import config
 from agents.events import AgentEvent, EventBus
 from agents.runner import AgentError, run_agent_streaming
 
-# Half of the ~200-word running-summary budget (see CLAUDE.md's history policy) --
-# split between the prior summary's tail and the latest reply's head so one side can
-# never fully evict the other. See _update_summary's docstring for why.
-SUMMARY_HALF_WORDS = 100
+# The closing sentence refiner.txt prescribes. Tolerant of dash style, and only looked for
+# near the end of the reply, where a verdict goes.
+_NOTHING_OPEN_RE = re.compile(r"nothing material remains open\b.{0,40}ready to finali[sz]e", re.IGNORECASE | re.DOTALL)
+_PROVISIONAL_RE = re.compile(r"SETTLED\W{0,4}PROVISIONAL", re.IGNORECASE)
+_VERDICT_TAIL_CHARS = 250
 
 
-def render_transcript(idea: str, history: list[dict], *, current_round: int, summary: str) -> str:
+def _debate_is_settled(refiner_text: str) -> bool:
+    """True if the Refiner closed the debate. A reply that still marks a ruling SETTLED
+    (PROVISIONAL) doesn't count: refiner.txt owes each of those one round of attack first."""
+    if _PROVISIONAL_RE.search(refiner_text):
+        return False
+    return bool(_NOTHING_OPEN_RE.search(refiner_text.strip()[-_VERDICT_TAIL_CHARS:]))
+
+
+def render_transcript(idea: str, history: list[dict], *, current_round: int) -> str:
     """Plain-text transcript rendering (not JSON -- models follow it better).
 
     Rounds 1-2 (current_round <= HISTORY_FULL_ROUNDS): full history.
-    Round 3+: a running summary + the last HISTORY_TAIL_MESSAGES verbatim.
+    Round 3+: the last HISTORY_TAIL_MESSAGES verbatim, preceded by only the Refiner's
+    replies from anything older. Those hold every SETTLED ruling at about a third of the
+    full text, so a later round can't lose (and relitigate) an early decision.
 
     Passing current_round=1 always takes the full-history branch regardless of how many
     rounds actually happened -- used deliberately for the final synthesis call, which must
     see everything.
     """
     lines = [f"PROJECT IDEA: {idea}", ""]
-    if not history:
-        return "\n".join(lines) + "\n"
-
-    if current_round <= config.HISTORY_FULL_ROUNDS:
-        messages = history
-    else:
-        messages = []
-        if summary:
-            lines.append(f"SUMMARY: {summary}")
-            lines.append("")
-        messages = history[-config.HISTORY_TAIL_MESSAGES :]
+    messages = history
+    if current_round > config.HISTORY_FULL_ROUNDS:
+        split = max(0, len(history) - config.HISTORY_TAIL_MESSAGES)
+        # "system" notes stay too: they explain why a round has no ruling.
+        rulings = [m for m in history[:split] if m["agent"] in ("Refiner", "system")]
+        messages = history[split:]
+        if rulings:
+            lines += ["EARLIER ROUNDS (only the Refiner's rulings are shown; they still stand):", ""]
+            for msg in rulings:
+                lines += [f"[Round {msg['round']}] {msg['agent']}: {msg['text']}", ""]
+            lines += ["RECENT ROUNDS (full transcript):", ""]
 
     for msg in messages:
-        lines.append(f"[Round {msg['round']}] {msg['agent']}: {msg['text']}")
-        lines.append("")
+        lines += [f"[Round {msg['round']}] {msg['agent']}: {msg['text']}", ""]
 
     return "\n".join(lines).rstrip("\n") + "\n"
-
-
-def _update_summary(prev_summary: str, latest_refiner_text: str) -> str:
-    """Blend the Refiner's latest reply into the running summary, capped at ~200 words
-    total. No extra CLI call needed -- the Refiner's own synthesis IS the summary source.
-
-    Each side gets a fixed half of the budget (SUMMARY_HALF_WORDS each) rather than
-    prepending the latest reply and keeping the first 200 words combined -- refiner.txt
-    allows replies up to ~250 words, so a single reply could previously evict the entire
-    prior summary on its own (verified: after 3 rounds of ~200-word replies, 0 words
-    survived from round 1 and only 10/200 from round 2). Keeping the *tail* of the prior
-    summary (its most recently-added round) alongside the *head* of the latest reply
-    guarantees every round's ruling survives into at least the following round's prompt,
-    matching the Refiner's own convergence rule (don't relitigate the immediately
-    preceding round)."""
-    prev_words = prev_summary.split()[-SUMMARY_HALF_WORDS:]
-    latest_words = latest_refiner_text.split()[:SUMMARY_HALF_WORDS]
-    return " ".join(prev_words + latest_words)
 
 
 async def _run_turn(
@@ -183,7 +176,8 @@ async def run_debate(
     sandbox_dir: Optional[str] = None,
     cost_state: Optional[list[float]] = None,
 ) -> dict:
-    """Run the full debate loop + final synthesis. Returns a summary dict; always writes
+    """Run the debate loop (at most `num_rounds`, see config.DEBATE_EARLY_STOP) + final
+    synthesis. Returns a summary dict; always writes
     debate_log.json, and writes agreed_spec.md only if the final synthesis succeeded.
 
     `model`/`effort` are optional per-run overrides (e.g. from the browser UI) applied to
@@ -210,12 +204,14 @@ async def run_debate(
         cost_state = [0.0]
 
     history: list[dict] = []
-    summary = ""
+    rounds_run = 0
     warnings: list[str] = []
 
     for r in range(1, num_rounds + 1):
+        rounds_run = r
+        replies: dict[str, str] = {}
         for name, prompt_file in config.DEBATE_AGENTS:
-            stdin_text = render_transcript(idea, history, current_round=r, summary=summary)
+            stdin_text = render_transcript(idea, history, current_round=r)
             instruction = (
                 f"You are speaking in round {r} of {num_rounds}. Read the transcript on stdin "
                 "and reply now, in character, following your role and output-format rules."
@@ -248,17 +244,24 @@ async def run_debate(
                 mode=agent_mode,
                 cwd=agent_cwd,
                 timeout=agent_timeout,
-                model=model,
+                model=model or config.DEBATE_MODEL,
                 effort=effort,
             )
             if truncated:
                 warnings.append(f"{name} (round {r}) hit the turn limit; using the output produced so far.")
             if text is not None:
                 history.append({"round": r, "agent": name, "text": text})
-                if name == "Refiner":
-                    summary = _update_summary(summary, text)
+                replies[name] = text
             else:
                 history.append({"round": r, "agent": "system", "text": f"{name} was unavailable this round."})
+        # Only a round where all three spoke can close the debate: with the Critic missing,
+        # "nothing remains open" just means nobody looked.
+        if (
+            config.DEBATE_EARLY_STOP
+            and len(replies) == len(config.DEBATE_AGENTS)
+            and _debate_is_settled(replies["Refiner"])
+        ):
+            break
 
     final_instruction_path = Path(config.PROMPTS_DIR) / config.REFINER_FINAL_INSTRUCTION
     final_instruction = final_instruction_path.read_text(encoding="utf-8")
@@ -272,7 +275,7 @@ async def run_debate(
             "The File Plan section should describe edits to existing paths (and any genuinely "
             "new files), not a fresh project tree."
         )
-    final_stdin = render_transcript(idea, history, current_round=1, summary=summary)  # force full
+    final_stdin = render_transcript(idea, history, current_round=1)  # force full
 
     final_text, _final_cost, final_truncated = await _run_turn(
         bus,
@@ -299,6 +302,7 @@ async def run_debate(
         "run_id": run_id,
         "idea": idea,
         "num_rounds": num_rounds,
+        "rounds_run": rounds_run,
         "history": history,
         "total_cost_usd": cost_state[0],
         "warnings": warnings,
@@ -313,6 +317,8 @@ async def run_debate(
                 {
                     "agreed_spec_path": str(agreed_spec_path) if agreed_spec_path else None,
                     "total_cost_usd": cost_state[0],
+                    "num_rounds": num_rounds,
+                    "rounds_run": rounds_run,
                     "warnings": warnings,
                 }
             ),
