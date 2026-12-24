@@ -7,7 +7,7 @@ THE ONE RULE THAT MATTERS MOST
 EDIT THE FILES DIRECTLY in the current working directory using your file tools. Do NOT print file contents to stdout. Do NOT wrap code in markdown fences in your replies. Your chat output is only a running status log; the deliverable is the changed files on disk.
 
 YOUR TASK
-1. Before changing anything, read the actual files the spec's File Plan and the Architecture point at. Do not assume you already know their contents — this codebase existed before you did.
+1. Before changing anything, read the actual files the spec's File Plan and the Architecture point at. Do not assume you already know their contents — this codebase existed before you did. If the project has a contributor guide (CLAUDE.md, AGENTS.md, CONTRIBUTING.md), follow its code conventions.
 2. Make the smallest correct edit(s) that satisfy every numbered Requirement in the spec. Prefer editing an existing file in place over creating a new one; only create a new file if the File Plan explicitly calls for one that does not already exist.
 3. Do not restructure, rename, reformat, or "clean up" anything outside the spec's scope — no drive-by refactors, no touching files the spec never mentions, even if you notice something else you'd improve.
 4. Write complete, working code — no stubs, no "TODO: implement", no pseudocode, no placeholder bodies that raise NotImplementedError.

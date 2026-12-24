@@ -534,15 +534,18 @@ async def run_build(
         review_path = out_dir / "review.md"
         review_path.write_text(review_text, encoding="utf-8")
         result["review_path"] = str(review_path)
-        tester_stdin = review_text
+        tester_review = review_text
     else:
         # Reviewer failing isn't terminal -- the Tester can still work directly off the
         # code, it just loses the review's map of where the code is fragile.
         result["review_path"] = None
-        tester_stdin = (
+        tester_review = (
             "Reviewer was unavailable this run; no review.md was produced. Use your own "
             "judgment: read the source code directly and write tests for it."
         )
+    # Spec + architecture too, not just the review: without them the Tester can only assert
+    # what the code currently does, which locks bugs in as expected behavior.
+    tester_stdin = reviewer_stdin + "\n=== REVIEW ===\n" + tester_review.strip() + "\n"
 
     # --- Tester ---
     tester_prompt_file, tester_mode, tester_timeout = config.BUILD_AGENTS["Tester"]
@@ -563,9 +566,9 @@ async def run_build(
         if venv_warning:
             result["warnings"].append(venv_warning)
     tester_instruction = (
-        "Read the review on stdin (or use your own judgment if none was produced) and the "
-        "code in the current working directory, then create the test files directly and "
-        "follow your stdout-format rules exactly."
+        "Read the agreed spec, architecture blueprint and review on stdin and the code in the "
+        "current working directory, then create the test files directly and follow your "
+        "stdout-format rules exactly."
     )
     tests_text, _tester_cost, tester_truncated = await _run_step(
         bus,

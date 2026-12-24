@@ -14,6 +14,12 @@ BUGFIXER_TIMEOUT = 600
 # CLI guards
 DEBATE_MODEL = None           # None = CLI default; can set e.g. a cheaper model name
 BUILD_MODEL = None
+# Run every agent with the CLI's --safe-mode: no CLAUDE.md, MCP servers, hooks, plugins or
+# skills from the user's own setup. Without it, a personal ~/.claude/CLAUDE.md steers every
+# persona and personal MCP servers are offered even to text_only/read_only agents. Login,
+# model selection, built-in tools and permission flags are unaffected. It also skips an
+# analyzed codebase's own CLAUDE.md, so prompts/codebase/ tells agents to read it as a file.
+ISOLATE_AGENTS = True
 MAX_BUDGET_USD_PER_CALL = 1.0  # passed as --max-budget-usd
 
 # Curated model aliases offered in the browser UI's dropdown (main.py's /run and

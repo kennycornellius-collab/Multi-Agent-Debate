@@ -60,12 +60,17 @@ def _resolve_prompt_file(system_prompt_file: str) -> Path:
     return path.resolve()
 
 
+# Flags the pipeline can live without: if an older CLI build rejects one, the call is
+# retried without that flag only (see _run_attempt).
+_OPTIONAL_FLAGS = frozenset({"--max-budget-usd", "--safe-mode"})
+
+
 def _build_args(
     *,
     prompt_path: Path,
     instruction: str,
     mode: Literal["text_only", "builder", "read_only", "builder_exec"],
-    include_budget_flag: bool,
+    omit_flags: frozenset[str] = frozenset(),
     model: Optional[str] = None,
     effort: Optional[str] = None,
     max_turns: Optional[int] = None,
@@ -90,9 +95,10 @@ def _build_args(
         # not just Edit/Write, so omitting --tools here would silently hand Coder/
         # Reviewer a real, unrestricted shell -- confirmed empirically (a call with
         # acceptEdits and no --tools restriction ran an arbitrary Bash command with zero
-        # denial), not just assumed. File tools only, by construction.
+        # denial), not just assumed. File tools only, by construction. Glob/Grep are how an
+        # agent finds files: with Read alone it can only open paths it was told or guesses.
         args += [
-            "--tools", "Read,Edit,Write",
+            "--tools", "Read,Glob,Grep,Edit,Write",
             "--permission-mode", "acceptEdits",
             "--max-turns", str(max_turns or config.BUILD_MAX_TURNS),
         ]
@@ -120,7 +126,7 @@ def _build_args(
         # empirical trail and the other mitigations (cwd confinement, tight max-turns,
         # prompt-level restraint) this relies on alongside these flags.
         args += [
-            "--tools", "Read,Edit,Write,Bash",
+            "--tools", "Read,Glob,Grep,Edit,Write,Bash",
             "--permission-mode", "acceptEdits",
             "--allowedTools", " ".join(config.BUILD_EXEC_ALLOWED_TOOLS),
             "--disallowedTools", " ".join(config.BUILD_EXEC_DISALLOWED_TOOLS),
@@ -140,15 +146,20 @@ def _build_args(
     if effort:
         args += ["--effort", effort]
 
-    if include_budget_flag:
+    if config.ISOLATE_AGENTS and "--safe-mode" not in omit_flags:
+        args += ["--safe-mode"]
+
+    if "--max-budget-usd" not in omit_flags:
         args += ["--max-budget-usd", str(config.MAX_BUDGET_USD_PER_CALL)]
 
     return args
 
 
-def _looks_like_unknown_flag_error(stderr: str) -> bool:
-    lowered = stderr.lower()
-    return "--max-budget-usd" in stderr or "unknown option" in lowered or "unrecognized" in lowered
+def _rejected_optional_flags(error_text: str) -> frozenset[str]:
+    """The optional flags this CLI build complained about, e.g. "error: unknown option
+    '--safe-mode'". Only what is named gets dropped, so a build that lacks --safe-mode
+    doesn't silently lose the budget cap as well."""
+    return frozenset(flag for flag in _OPTIONAL_FLAGS if flag in error_text)
 
 
 _WEEKDAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
@@ -273,22 +284,27 @@ async def _spawn(
 
 
 async def _run_attempt(**common_kwargs) -> AsyncIterator[AgentEvent]:
-    """One full call attempt: the existing --max-budget-usd guarded-retry-once, with no
-    rate-limit handling of its own -- that lives one level up in run_agent_streaming,
+    """One full call attempt, re-spawned without any optional flag this CLI build rejects
+    (which happens before any output has been yielded). No rate-limit handling of its own -- that lives one level up in run_agent_streaming,
     which is the only place that needs to catch RateLimitError and turn it into a wait
     instead of letting it surface as an ordinary AgentError."""
-    gen = _run_once(**common_kwargs, include_budget_flag=True)
-    try:
-        first_event = await gen.__anext__()
-    except StopAsyncIteration:
-        return
-    except AgentError as e:
-        if not isinstance(e, RateLimitError) and _looks_like_unknown_flag_error(str(e)):
-            print("[runner] --max-budget-usd rejected by this CLI build; retrying without it", file=sys.stderr)
-            gen = _run_once(**common_kwargs, include_budget_flag=False)
+    omit_flags: frozenset[str] = frozenset()
+    while True:
+        gen = _run_once(**common_kwargs, omit_flags=omit_flags)
+        try:
             first_event = await gen.__anext__()
-        else:
-            raise
+            break
+        except StopAsyncIteration:
+            return
+        except AgentError as e:
+            rejected = _rejected_optional_flags(str(e)) - omit_flags
+            if isinstance(e, RateLimitError) or not rejected:
+                raise
+            print(
+                f"[runner] {', '.join(sorted(rejected))} rejected by this CLI build; retrying without",
+                file=sys.stderr,
+            )
+            omit_flags |= rejected
 
     yield first_event
     async for event in gen:
@@ -375,8 +391,8 @@ async def run_agent_streaming(
     different budgets (Tester's TESTER_MAX_TURNS today, BugFixer's own budget later);
     omitted, each mode falls back to its own config.py default unchanged.
 
-    Guarded --max-budget-usd: if the CLI rejects the flag as unrecognized (older/newer
-    builds), retry once without it -- transparently, before any output has been yielded.
+    Optional flags (_OPTIONAL_FLAGS): if the CLI rejects one as unrecognized (older/newer
+    builds), retry without it -- transparently, before any output has been yielded.
 
     wait_on_rate_limit (Usage-Limit Resilience addon): when True (default), a detected
     subscription usage-limit exhaustion pauses this call -- yielding `paused` heartbeats
@@ -437,7 +453,7 @@ async def _run_once(
     round: Optional[int],
     cwd: Optional[str],
     timeout: int,
-    include_budget_flag: bool,
+    omit_flags: frozenset[str] = frozenset(),
     model: Optional[str] = None,
     effort: Optional[str] = None,
     max_turns: Optional[int] = None,
@@ -447,7 +463,7 @@ async def _run_once(
         prompt_path=prompt_path,
         instruction=instruction,
         mode=mode,
-        include_budget_flag=include_budget_flag,
+        omit_flags=omit_flags,
         model=model,
         effort=effort,
         max_turns=max_turns,
