@@ -27,6 +27,8 @@ async def _run_recon_turn(
     sandbox_dir: str,
     description: str,
     cost_state: list[float],
+    model: Optional[str] = None,
+    effort: Optional[str] = None,
 ) -> tuple[Optional[str], float, bool]:
     """Run the Recon agent once, streaming deltas onto the bus. Retries once on
     AgentError; on a second failure, emits an `error` event and returns
@@ -57,7 +59,8 @@ async def _run_recon_turn(
                 phase="recon",
                 cwd=sandbox_dir,
                 timeout=timeout,
-                model=config.RECON_MODEL,
+                model=model or config.RECON_MODEL,
+                effort=effort,
             ):
                 if event.type == "delta":
                     bus.emit(event)
@@ -84,7 +87,8 @@ async def _run_recon_turn(
             )
             return full_text, cost_usd, truncated
         except AgentError as e:
-            if attempt == 1:
+            # Deterministic failures skip the retry -- same rationale as debate.py's _run_turn.
+            if attempt == 1 and e.retryable:
                 continue
             tail = str(e).strip()[-500:]
             bus.emit(
@@ -102,6 +106,8 @@ async def run_recon(
     bus: EventBus,
     output_dir: Optional[str] = None,
     cost_state: Optional[list[float]] = None,
+    model: Optional[str] = None,
+    effort: Optional[str] = None,
 ) -> dict:
     """Run the Recon agent against an already-prepared sandbox (agents/sandbox.py).
 
@@ -109,6 +115,9 @@ async def run_recon(
     or a graceful fallback note if Recon failed twice -- so callers (Stage 9's debate
     loop) never have to special-case a missing Recon step. Writes codebase_context.md
     only when Recon actually produced text and an output_dir was given.
+
+    `model`/`effort` are the same optional per-run overrides run_debate()/run_build() take;
+    without a model, config.RECON_MODEL applies.
 
     `cost_state` lets a caller (main.py's _run_pipeline) share one running-total
     accumulator across multiple phases (recon -> debate -> build in codebase mode) so
@@ -118,7 +127,12 @@ async def run_recon(
     if cost_state is None:
         cost_state = [0.0]
     text, _cost, truncated = await _run_recon_turn(
-        bus, sandbox_dir=sandbox_dir, description=description, cost_state=cost_state
+        bus,
+        sandbox_dir=sandbox_dir,
+        description=description,
+        cost_state=cost_state,
+        model=model,
+        effort=effort,
     )
 
     result = {

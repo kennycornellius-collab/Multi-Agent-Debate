@@ -268,6 +268,23 @@ async def _ensure_exec_venv(out_dir: Path) -> tuple[Optional[dict[str, str]], Op
         )
 
 
+def _patch_scope_note(files: list[str]) -> str:
+    """Codebase mode's extra instruction for Reviewer/Tester. Their prompts say to read every
+    source file, but build/ there is a copy of the whole target project. Empty `files` means
+    git could not tell us what changed, which must not read as "nothing changed"."""
+    note = (
+        "\n\nNote: this is Codebase Analysis Mode -- the working directory is a copy of an existing "
+        "project that the Coder patched, not a new project. Instead of every source file, read the "
+        "changed files and the code that directly uses them. Do not report on unrelated parts of the "
+        "project. .env files were deliberately left out of the copy; a missing one is not a bug.\n"
+    )
+    if not files:
+        return note + "The list of changed files is unavailable; find them through the spec's File Plan."
+    shown = "\n".join(f"- {f}" for f in files[:100])
+    more = f"\n- ... and {len(files) - 100} more" if len(files) > 100 else ""
+    return f"{note}Changed files:\n{shown}{more}"
+
+
 async def run_build(
     *,
     run_id: str,
@@ -299,9 +316,9 @@ async def run_build(
     before -- error event, Reviewer/Tester skipped. (Only a *successful* empty diff counts:
     if git itself fails during that check, the run degrades with a warning and continues
     rather than misreporting real Coder work as "no changes" -- see _GitDiffError.)
-    Reviewer and Tester run completely
-    unchanged in target_mode; their prompts don't differ between a fresh tree and a
-    patched existing one (SPEC.md). `diff_available` (from that same prior sandbox-prep
+    Architect, Reviewer and Tester
+    keep their prompt files in target_mode and get a note in the instruction that scopes
+    them to the change (see _patch_scope_note). `diff_available` (from that same prior sandbox-prep
     call) picks the change-detection mechanism: a real `git diff` against the sandbox's
     baseline commit when True, or a before/after file-hash comparison when False (no git
     on PATH) -- the latter can still tell what changed, it just can't produce patch.diff.
@@ -356,6 +373,12 @@ async def run_build(
         "Read the agreed spec on stdin and produce the architecture document now, "
         "following your role and output-format rules exactly."
     )
+    if target_mode:
+        arch_instruction += (
+            "\n\nNote: this is Codebase Analysis Mode -- the spec describes a change to an existing "
+            "project. File Tree, Components and Build Order cover only the files this change edits or "
+            "adds; mark each one (edit) or (new). Do not list or guess at the rest of the project."
+        )
     arch_text, _arch_cost, arch_truncated = await _run_step(
         bus,
         agent="Architect",
@@ -512,6 +535,8 @@ async def run_build(
         "working directory, then produce the review document now, following your output-format "
         "rules exactly."
     )
+    if target_mode:
+        reviewer_instruction += _patch_scope_note(files)
     review_text, _review_cost, review_truncated = await _run_step(
         bus,
         agent="Reviewer",
@@ -571,6 +596,8 @@ async def run_build(
         "current working directory, then create the test files directly and follow your "
         "stdout-format rules exactly."
     )
+    if target_mode:
+        tester_instruction += _patch_scope_note(files)
     tests_text, _tester_cost, tester_truncated = await _run_step(
         bus,
         agent="Tester",

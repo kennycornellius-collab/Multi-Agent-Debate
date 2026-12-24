@@ -163,6 +163,12 @@ SANDBOX_IGNORE = [
     "dist", "build", ".next", "target", ".mypy_cache", ".pytest_cache",
 ]
 
+# Secrets: never copied into the sandbox, at any depth. Agents can read everything there, and
+# output/ outlives the run. Templates are kept -- they hold no values, and show agents which
+# variables the project expects.
+SANDBOX_SECRET_PATTERNS = [".env", ".env.*"]
+SANDBOX_SECRET_EXCEPTIONS = [".env.example", ".env.sample", ".env.template"]
+
 # Audit L5: of the names above, these are AMBIGUOUS as sandbox .gitignore entries --
 # they're build-artifact dirs in most projects, but a File Plan can also legitimately
 # create them as real output (a Coder writing a dist/ or build/ dir of its own).

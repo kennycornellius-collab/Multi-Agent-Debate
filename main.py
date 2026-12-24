@@ -327,6 +327,8 @@ async def _run_pipeline(state: RunState) -> None:
                     bus=state.bus,
                     output_dir=str(out_dir),
                     cost_state=cost_state,
+                    model=state.model,
+                    effort=state.effort,
                 )
                 # run_recon() never raises and always returns a usable context_text (a
                 # graceful fallback note on failure) -- no "did Recon succeed" branching

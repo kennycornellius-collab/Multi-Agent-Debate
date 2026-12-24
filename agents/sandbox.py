@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import fnmatch
 import json
 import shutil
 import subprocess
@@ -111,6 +112,13 @@ def _init_baseline_commit(build_dir: Path, src: Path) -> tuple[bool, bool, Optio
     return True, True, None
 
 
+def _is_secret_file(name: str) -> bool:
+    """True for names config.SANDBOX_SECRET_PATTERNS keeps out of the sandbox."""
+    return any(fnmatch.fnmatch(name, p) for p in config.SANDBOX_SECRET_PATTERNS) and not any(
+        fnmatch.fnmatch(name, p) for p in config.SANDBOX_SECRET_EXCEPTIONS
+    )
+
+
 async def prepare_sandbox(
     *,
     target_path: str,
@@ -119,7 +127,8 @@ async def prepare_sandbox(
     output_dir: Optional[str] = None,
 ) -> dict:
     """Copy target_path into output/<run-id>/build/ (or output_dir/build if given),
-    excluding config.SANDBOX_IGNORE entries, then attempt a throwaway git baseline
+    excluding config.SANDBOX_IGNORE entries and .env-style secret files
+    (config.SANDBOX_SECRET_PATTERNS), then attempt a throwaway git baseline
     commit inside the copy for later diffing (Stage 10).
 
     Returns a result dict; `ok` is False for every terminal failure (bad/missing
@@ -204,10 +213,18 @@ async def prepare_sandbox(
             f"build/ output), point target_path directly at that subdirectory instead."
         )
 
+    ignore_noise = shutil.ignore_patterns(*config.SANDBOX_IGNORE)
+    skipped_secrets: list[str] = []
+
+    def _ignore(directory: str, names: list[str]) -> set[str]:
+        ignored = set(ignore_noise(directory, names))
+        secrets = {n for n in names if n not in ignored and _is_secret_file(n)}
+        rel_dir = Path(directory).relative_to(src)
+        skipped_secrets.extend((rel_dir / n).as_posix() for n in sorted(secrets))
+        return ignored | secrets
+
     try:
-        await asyncio.to_thread(
-            shutil.copytree, src, build_dir, ignore=shutil.ignore_patterns(*config.SANDBOX_IGNORE)
-        )
+        await asyncio.to_thread(shutil.copytree, src, build_dir, ignore=_ignore)
     except OSError as e:
         shutil.rmtree(build_dir, ignore_errors=True)
         msg = f"failed to copy target_path into sandbox: {e}"
@@ -218,6 +235,11 @@ async def prepare_sandbox(
             )
         )
         return result
+
+    if skipped_secrets:
+        shown = ", ".join(skipped_secrets[:5])
+        more = f" and {len(skipped_secrets) - 5} more" if len(skipped_secrets) > 5 else ""
+        result["warnings"].append(f"left out to protect secrets: {shown}{more}")
 
     files_copied = sum(1 for p in build_dir.rglob("*") if p.is_file())
     result["files_copied"] = files_copied
